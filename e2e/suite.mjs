@@ -76,6 +76,11 @@ await scenario('XSS payloads render as inert text everywhere', async ({ page }) 
   await page.getByText('<script>window.__xss=2</script>', { exact: false }).waitFor()
   const r = await page.evaluate(() => ({ xss: window.__xss, imgs: document.querySelectorAll('img').length, svgs: document.querySelectorAll('.sheet svg, .task-row svg').length, anchors: document.querySelectorAll('.sheet a').length }))
   if (r.xss !== undefined || r.imgs || r.svgs || r.anchors) throw new Error('XSS: ' + JSON.stringify(r))
+  // Same payloads in the mini view (?view=mini).
+  await page.goto(BASE + '?view=mini')
+  await page.locator('.mini-task', { hasText: '<img src=x' }).waitFor()
+  const m = await page.evaluate(() => ({ xss: window.__xss, imgs: document.querySelectorAll('img').length, svgs: document.querySelectorAll('.mini svg').length }))
+  if (m.xss !== undefined || m.imgs || m.svgs) throw new Error('XSS in mini view: ' + JSON.stringify(m))
 })
 
 await scenario('CSP blocks injected inline scripts', async ({ page }) => {
@@ -846,6 +851,153 @@ await scenario('Home-screen shortcuts open the right screen; unknown values are 
   await page.goto(BASE + '?open=javascript:alert(1)')
   await page.getByText('Due today', { exact: true }).waitFor()
   if (await dlg(page).count()) throw new Error('unknown shortcut opened something')
+})
+
+await scenario('Mini view: Today list, one-line add, complete (parents ask first), Full app', async ({ page, mock }) => {
+  mock.seed([
+    { id: U(1), title: 'Late thing', due_date: iso(-2) },
+    { id: U(2), title: 'Due now', due_date: iso() },
+    { id: U(3), title: 'Parent job', due_date: iso() },
+    { id: U(4), title: 'Child step', due_date: iso(), parent_id: U(3), depth: 1 },
+    { id: U(5), title: 'Next week', due_date: iso(6) },
+  ])
+  await page.goto(BASE + '?view=mini')
+  await page.getByText('4 to do').waitFor()
+  await page.getByText('1 overdue').waitFor()
+  if (await dlg(page).count()) throw new Error('overdue popup covered the mini view')
+  if (await page.locator('.mini-task', { hasText: 'Next week' }).count()) throw new Error('future task in mini view')
+  if (await page.locator('.tabs').count()) throw new Error('full app chrome shown in mini view')
+  // One-line add: due today, no category.
+  await page.getByRole('textbox', { name: 'New task due today' }).fill('Quick one')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.locator('.mini-task', { hasText: 'Quick one' }).waitFor()
+  const added = mock.db.tasks.find((t) => t.title === 'Quick one')
+  if (!added || added.due_date !== iso() || added.category_id !== null) throw new Error('mini add: ' + JSON.stringify(added))
+  if (await page.getByRole('textbox', { name: 'New task due today' }).inputValue()) throw new Error('input not cleared')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByText('Type a title first.').waitFor()
+  // Complete a plain task.
+  await page.getByRole('button', { name: 'Complete “Due now”' }).click()
+  await page.getByText('Completed.').waitFor()
+  if (mock.db.tasks.some((t) => t.id === U(2))) throw new Error('not completed')
+  // A parent asks first, then completes its subtask too.
+  const before = mock.calls.apply
+  await page.getByRole('button', { name: 'Complete “Parent job”' }).click()
+  await page.getByText('Also completes 1 open subtask.').waitFor()
+  if (mock.calls.apply !== before) throw new Error('completed a parent without asking')
+  await page.getByRole('button', { name: 'Complete all' }).click()
+  await page.locator('.mini-task', { hasText: 'Parent job' }).waitFor({ state: 'detached' })
+  if (mock.db.tasks.some((t) => t.id === U(3) || t.id === U(4))) throw new Error('parent/subtask not completed')
+  // Reload keeps the mini view; Full app leaves it and cleans the address.
+  await page.reload()
+  await page.getByText('2 to do').waitFor()
+  await page.getByRole('button', { name: 'Full app' }).click()
+  await page.getByText('Due today', { exact: true }).waitFor()
+  if (page.url().includes('view=')) throw new Error('view param not cleaned')
+  // Clicking a task in the mini view opens it in the full app.
+  await page.goto(BASE + '?view=mini')
+  await page.locator('.mini-task', { hasText: 'Quick one' }).click()
+  await page.getByRole('dialog').getByText('Quick one').first().waitFor()
+  // Unknown view values are ignored; the manifest offers the Mini view shortcut.
+  await page.goto(BASE + '?view=<script>')
+  await page.getByText('Due today', { exact: true }).waitFor()
+  const manifest = await (await page.request.get(BASE + 'manifest.webmanifest')).json()
+  if (!manifest.shortcuts.some((x) => x.url === '?view=mini')) throw new Error('no Mini view shortcut')
+})
+
+await scenario('Mini view: save errors are shown, input kept', async ({ page, mock }) => {
+  await page.goto(BASE + '?view=mini')
+  await page.getByText('All clear for today.').waitFor()
+  mock.faults.failWrite = 1
+  await page.getByRole('textbox', { name: 'New task due today' }).fill('Will fail')
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByText(/Couldn't save/).waitFor()
+  if ((await page.getByRole('textbox', { name: 'New task due today' }).inputValue()) !== 'Will fail') throw new Error('lost the typed title')
+})
+
+/** Stand-in for Document Picture-in-Picture: a real same-origin popup window. */
+const fakePip = () => {
+  const pip = {
+    window: null,
+    async requestWindow() {
+      const w = window.open('', 'pip', 'width=360,height=520')
+      this.window = w
+      w.addEventListener('pagehide', () => { this.window = null })
+      return w
+    },
+  }
+  Object.defineProperty(window, 'documentPictureInPicture', { value: pip, configurable: true })
+}
+
+await scenario('Pop out: always-on-top panel shares live state with the app', async ({ page, mock, ctx }) => {
+  await page.addInitScript(fakePip)
+  mock.seed([{ id: U(1), title: 'Pip task', due_date: iso() }, { id: U(2), title: 'Other task', due_date: iso() }])
+  await boot(page)
+  const [pipPage] = await Promise.all([ctx.waitForEvent('page'), page.getByRole('button', { name: 'Pop out' }).click()])
+  await pipPage.locator('.mini-task', { hasText: 'Pip task' }).waitFor()
+  // Styles came along (dark theme, not browser defaults) and no full-app chrome.
+  await pipPage.waitForFunction(() => getComputedStyle(document.body).backgroundColor === 'rgb(17, 19, 23)', null, { timeout: 5000 })
+  if (await page.getByRole('button', { name: 'Pop out' }).count()) throw new Error('Pop out still offered while open')
+  // Complete in the panel → the main window updates too.
+  await pipPage.getByRole('button', { name: 'Complete “Pip task”' }).click()
+  await page.waitForFunction(() => ![...document.querySelectorAll('.task-title')].some((e) => e.textContent === 'Pip task'))
+  // Add in the panel → shows in the main window.
+  await pipPage.getByRole('textbox', { name: 'New task due today' }).fill('From panel')
+  await pipPage.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.locator('.task-title', { hasText: 'From panel' }).first().waitFor()
+  // Opening a task from the panel shows it in the main window.
+  await pipPage.locator('.mini-task', { hasText: 'Other task' }).click()
+  await page.getByRole('dialog').getByText('Other task').first().waitFor()
+  // Closing the panel offers Pop out again.
+  await pipPage.close()
+  await page.getByRole('button', { name: 'Pop out' }).waitFor()
+})
+
+await scenario('Pop out is hidden where the browser can’t do it', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'documentPictureInPicture', { value: undefined, configurable: true }))
+  await boot(page)
+  if (await page.getByRole('button', { name: 'Pop out' }).count()) throw new Error('offered Pop out without support')
+})
+
+await scenario('Taskbar badge = due today + overdue (installed app only)', async ({ page, mock }) => {
+  await page.addInitScript(() => {
+    window.__badge = []
+    navigator.setAppBadge = (n) => { window.__badge.push(n); return Promise.resolve() }
+    navigator.clearAppBadge = () => { window.__badge.push(0); return Promise.resolve() }
+  })
+  mock.seed([
+    { id: U(1), title: 'Late', due_date: iso(-1) },
+    { id: U(2), title: 'Today', due_date: iso() },
+    { id: U(3), title: 'Later on', due_date: iso(3) },
+  ])
+  await page.goto(BASE)
+  await page.waitForFunction(() => window.__badge.at(-1) === 2)
+  await page.getByRole('button', { name: 'Close' }).last().click() // overdue popup
+  await row(page, 'Today').getByRole('button', { name: /Complete/ }).click()
+  await page.waitForFunction(() => window.__badge.at(-1) === 1)
+  await row(page, 'Late').getByRole('button', { name: /Complete/ }).click()
+  await page.waitForFunction(() => window.__badge.at(-1) === 0)
+}, { standalone: true })
+
+await scenario('Taskbar badge: not set in a normal browser tab; failures are shown', async ({ page, mock, ctx }) => {
+  await page.addInitScript(() => {
+    window.__badge = []
+    navigator.setAppBadge = (n) => { window.__badge.push(n); return Promise.resolve() }
+    navigator.clearAppBadge = () => Promise.resolve()
+  })
+  mock.seed([{ id: U(1), title: 'Today', due_date: iso() }])
+  await boot(page)
+  await page.waitForTimeout(300)
+  if (await page.evaluate(() => window.__badge.length)) throw new Error('badge set outside the installed app')
+  const p2 = await ctx.newPage()
+  await p2.addInitScript(() => {
+    navigator.setAppBadge = () => Promise.reject(new Error('badge broke'))
+    navigator.clearAppBadge = () => Promise.resolve()
+    const real = window.matchMedia.bind(window)
+    window.matchMedia = (q) => (q === '(display-mode: standalone)' ? { matches: true, media: q, addEventListener() {}, removeEventListener() {} } : real(q))
+  })
+  await p2.goto(BASE)
+  await p2.getByText("Couldn't update the taskbar badge: badge broke").waitFor()
 })
 
 await scenario('Install app: real prompt on Android/desktop Chrome', async ({ page }) => {

@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { signOut } from '../auth/useSession'
 import { useStore } from '../data/useStore'
 import { BusyError } from '../data/writeGuard'
-import { CategoryGoneError, nextOccurrenceDate, occurrenceParent, planDelete, planDeleteHistory, planFinish, planRestore, planToggleChecklist, restoreDetachReason } from '../domain/actions'
+import { CategoryGoneError, nextOccurrenceDate, planCreateMany, occurrenceParent, planDelete, planDeleteHistory, planFinish, planRestore, planToggleChecklist, restoreDetachReason } from '../domain/actions'
 import { safeColor } from '../domain/categories'
 import { CategoriesSheet } from '../ui/CategoriesSheet'
 import { todayISO } from '../domain/dates'
 import { toCSV, toExportJSON } from '../domain/exporting'
-import { descendantsOf, isOverdue } from '../domain/placement'
+import { descendantsOf, inDaily, isOverdue } from '../domain/placement'
+import { validateQuickAdd } from '../domain/validate'
 import type { Completion, ISODate, Outcome, Task } from '../domain/types'
 import { downloadText } from '../ui/download'
-import { useInstall } from '../install'
+import { isStandalone, useInstall } from '../install'
+import { usePip } from '../pip'
+import { MiniView } from '../ui/MiniView'
 import { ImportSheet } from '../ui/ImportSheet'
 import { OverduePopup } from '../ui/OverduePopup'
 import { QuickAdd } from '../ui/QuickAdd'
@@ -60,6 +64,32 @@ function takeShortcut(): 'quickadd' | 'new' | 'daily' | null {
   return v
 }
 
+/**
+ * The "Mini view" shortcut opens ?view=mini: a compact Today list. The value
+ * stays in the address (so a reload keeps the mini view); only "mini" counts.
+ */
+function initialView(): 'full' | 'mini' {
+  return new URLSearchParams(window.location.search).get('view') === 'mini' ? 'mini' : 'full'
+}
+
+/**
+ * Taskbar/Dock badge = tasks due today or overdue (installed app only; the
+ * browser shows it on Windows and macOS). Cleared when the view goes away.
+ */
+function useAppBadge(count: number | null, onError: (msg: string) => void) {
+  useEffect(() => {
+    if (count == null || !('setAppBadge' in navigator) || !isStandalone()) return
+    const req = count > 0 ? navigator.setAppBadge(count) : navigator.clearAppBadge()
+    req.catch((e: Error) => onError(`Couldn't update the taskbar badge: ${e.message}`))
+  }, [count, onError])
+  useEffect(
+    () => () => {
+      if ('clearAppBadge' in navigator && isStandalone()) navigator.clearAppBadge().catch(() => undefined) // signing out: nothing left to report to
+    },
+    [],
+  )
+}
+
 /** The active task a sheet is about, if any (History/overdue/quick-add sheets have none). */
 function sheetTask(sheet: SheetState): string | undefined {
   if (!sheet) return undefined
@@ -100,6 +130,8 @@ export function Main({ email, userId }: { email: string; userId: string }) {
     shortcut === 'quickadd' ? { kind: 'quickAdd' } : shortcut === 'new' ? { kind: 'form' } : null,
   )
   const installer = useInstall()
+  const [view, setView] = useState(initialView)
+  const pip = usePip()
   // Wrapped in an object so repeating the same message (e.g. two quick-add
   // saves in a row) still shows it and restarts its timer.
   const [toastState, setToastState] = useState<{ text: string } | null>(null)
@@ -115,7 +147,7 @@ export function Main({ email, userId }: { email: string; userId: string }) {
   const [popupChecked, setPopupChecked] = useState(false)
   if (data && !popupChecked) {
     setPopupChecked(true)
-    if (data.tasks.some((t) => isOverdue(t, today))) setSheet((s) => s ?? { kind: 'overdue' })
+    if (view === 'full' && data.tasks.some((t) => isOverdue(t, today))) setSheet((s) => s ?? { kind: 'overdue' })
   }
 
   // Offline banner (the store itself syncs when the connection returns).
@@ -136,6 +168,8 @@ export function Main({ email, userId }: { email: string; userId: string }) {
     const t = window.setTimeout(() => setToastState(null), 2600)
     return () => window.clearTimeout(t)
   }, [toastState])
+
+  useAppBadge(data ? data.tasks.filter((t) => inDaily(t, today)).length : null, setActionError)
 
   const find = useCallback((id: string) => data?.tasks.find((t) => t.id === id), [data])
 
@@ -287,12 +321,85 @@ export function Main({ email, userId }: { email: string; userId: string }) {
     }
   }
 
+  /** Mini views' one-line add: due today, no category (shows "Needs category"). */
+  const addToday = async (title: string): Promise<string | null> => {
+    if (!data) return 'Still loading.'
+    const r = validateQuickAdd([{ title, dueDate: today, categoryId: '' }], { categories: data.categories, tasks: data.tasks })
+    if (!r.ok) return Object.values(r.rowErrors[0] ?? {}).join(' ') || 'That task isn’t valid.'
+    try {
+      await store.commit('mini-add', planCreateMany(r.values))
+      setToast('Added for today.')
+      return null
+    } catch (e) {
+      return e instanceof BusyError ? e.message : `Couldn't save: ${(e as Error).message}`
+    }
+  }
+
+  const goFull = () => {
+    setView('full')
+    if (window.location.search) window.history.replaceState(null, '', window.location.pathname)
+  }
+
+  const popOut = () => pip.open().catch((e: Error) => setActionError(`Couldn't pop out: ${e.message}`))
+
   if (store.loadError && !data)
     return <ErrorBanner message={`Couldn't load your tasks: ${store.loadError}`} onRetry={store.reload} />
   if (!data) return <p className="muted">Loading your tasks…</p>
 
   const overdueCount = data.tasks.filter((t) => isOverdue(t, today)).length
   const open = (t: Task) => setSheet({ kind: 'detail', id: t.id })
+
+  const miniProps = {
+    data,
+    today,
+    busy,
+    toast,
+    error:
+      actionError ??
+      (store.syncProblems.length
+        ? `${store.syncProblems.length} offline change(s) couldn't be synced and were undone — open the full app for details.`
+        : online && store.loadError
+          ? `Sync problem: ${store.loadError}`
+          : null),
+    notice: !online ? 'Offline — changes are saved here and sync when you reconnect.' : store.pending > 0 ? `${store.pending} to sync` : null,
+    onComplete: (t: Task) => finishNow(t, 'completed'),
+    onAdd: addToday,
+  }
+  const pipPortal =
+    pip.win &&
+    createPortal(
+      <MiniView
+        {...miniProps}
+        place="pip"
+        onOpen={(t) => {
+          goFull()
+          setSheet({ kind: 'detail', id: t.id })
+          window.focus()
+        }}
+        onFull={() => {
+          goFull()
+          window.focus()
+        }}
+      />,
+      pip.win.document.body,
+    )
+
+  if (view === 'mini')
+    return (
+      <>
+        <MiniView
+          {...miniProps}
+          place="window"
+          onOpen={(t) => {
+            goFull()
+            setSheet({ kind: 'detail', id: t.id })
+          }}
+          onFull={goFull}
+          onPopOut={pip.supported && !pip.win ? popOut : undefined}
+        />
+        {pipPortal}
+      </>
+    )
   const complete = (t: Task) => void finish(t, false)
   const addOn = (day: ISODate) => setSheet({ kind: 'form', presetDue: day })
 
@@ -314,7 +421,13 @@ export function Main({ email, userId }: { email: string; userId: string }) {
             {overdueCount} overdue
           </button>
         )}
+        {pip.supported && !pip.win && (
+          <button className="btn small" onClick={popOut} title="Keep a small Today panel on top of other windows">
+            Pop out
+          </button>
+        )}
       </header>
+      {pipPortal}
 
       <nav className="tabs">
         {TABS.map((t) => (

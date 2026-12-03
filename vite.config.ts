@@ -55,11 +55,12 @@ export default defineConfig(({ mode }) => ({
         lang: 'en',
         dir: 'ltr',
         categories: ['productivity'],
-        // Long-press the home-screen icon for these.
+        // Long-press the home-screen icon (phone) or right-click the taskbar icon (Windows) for these.
         shortcuts: [
           { name: 'Quick add', short_name: 'Quick add', url: '?open=quickadd', icons: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] },
           { name: 'New task', short_name: 'New task', url: '?open=new', icons: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] },
           { name: 'Today', short_name: 'Today', url: '?open=daily', icons: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] },
+          { name: 'Mini view (Today)', short_name: 'Mini view', url: '?view=mini', icons: [{ src: 'icon-192.png', sizes: '192x192', type: 'image/png' }] },
         ],
         // Shown in the richer install dialog (sample data, not real tasks).
         screenshots: [

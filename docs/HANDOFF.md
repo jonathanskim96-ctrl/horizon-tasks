@@ -28,6 +28,13 @@ code only — task data lives only in Supabase and never goes in the repo.
   optional priority/category, run 2026-10-05: "Success"). The next migration
   is `0008_…`.
 - Known gaps: none from the spec.
+- Desktop (2026-12-03, owner on Windows + Chrome): taskbar badge = overdue +
+  due today (installed app only; `navigator.setAppBadge`); **Mini view**
+  (`?view=mini`, 4th shortcut — right-click the taskbar icon): Today list,
+  one-line add (due today, no category), complete (parents ask first), click
+  → full app; **Pop out** (Document Picture-in-Picture, Chrome/Edge/Firefox
+  151+): always-on-top panel rendered by a React portal from the same tree,
+  so it shares the store/write guard. Code: `src/ui/MiniView.tsx`, `src/pip.ts`.
 
 ## Key decisions (owner-confirmed)
 - Priority: **removed from the app** (2026-10-06, owner: "not using it").
