@@ -35,6 +35,8 @@ code only — task data lives only in Supabase and never goes in the repo.
   → full app; **Pop out** (Document Picture-in-Picture, Chrome/Edge/Firefox
   151+): always-on-top panel rendered by a React portal from the same tree,
   so it shares the store/write guard. Code: `src/ui/MiniView.tsx`, `src/pip.ts`.
+  Mini view pops the panel out on its first click/key press (browsers require
+  a user gesture, so it cannot open on launch); that click only pops out.
 
 ## Key decisions (owner-confirmed)
 - Priority: **removed from the app** (2026-10-06, owner: "not using it").
