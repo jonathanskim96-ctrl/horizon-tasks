@@ -22,13 +22,15 @@ interface Props {
   onAdd: (title: string) => Promise<string | null>
   onFull: () => void
   onPopOut?: () => void
+  /** Shown while the first click in the window will pop the panel out. */
+  autoPopOutHint?: boolean
 }
 
 /**
  * Compact "what do I need to do now" view: overdue + due today, complete with
  * one click, one-line add (due today). Everything else opens the full app.
  */
-export function MiniView({ data, today, place, busy, error, notice, toast, onComplete, onOpen, onAdd, onFull, onPopOut }: Props) {
+export function MiniView({ data, today, place, busy, error, notice, toast, onComplete, onOpen, onAdd, onFull, onPopOut, autoPopOutHint }: Props) {
   const tasks = sortTasks(data.tasks.filter((t) => inDaily(t, today)), today)
   const overdue = tasks.filter((t) => isOverdue(t, today)).length
   const shown = tasks.slice(0, MINI_LIMIT)
@@ -58,6 +60,11 @@ export function MiniView({ data, today, place, busy, error, notice, toast, onCom
 
   return (
     <div className={`mini mini-${place}`}>
+      {autoPopOutHint && (
+        <div className="mini-notice small" role="status">
+          Click anywhere to pop out an always-on-top panel.
+        </div>
+      )}
       <header className="mini-head">
         <div>
           <div className="mini-title">Today</div>

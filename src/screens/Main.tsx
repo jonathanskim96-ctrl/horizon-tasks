@@ -138,6 +138,30 @@ export function Main({ email, userId }: { email: string; userId: string }) {
   const setToast = useCallback((text: string | null) => setToastState(text == null ? null : { text }), [])
   const toast = toastState?.text ?? null
   const [actionError, setActionError] = useState<string | null>(null)
+  // Mini view pops the panel out on the first click/key press in the window.
+  // (Browsers only open it in response to one, so it can't open on launch.)
+  const [autoPopOut, setAutoPopOut] = useState(() => initialView() === 'mini')
+  const autoPopOutReady = autoPopOut && view === 'mini' && pip.supported && !pip.win
+  const openPip = pip.open
+  useEffect(() => {
+    if (!autoPopOutReady) return
+    const fire = (e: Event) => {
+      setAutoPopOut(false)
+      // This click only pops out (so it can't also complete a task by accident);
+      // a key press still types as usual.
+      if (e.type === 'click') {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+      openPip().catch((err: Error) => setActionError(`Couldn't pop out: ${err.message}`))
+    }
+    window.addEventListener('click', fire, { capture: true, once: true })
+    window.addEventListener('keydown', fire, { capture: true, once: true })
+    return () => {
+      window.removeEventListener('click', fire, { capture: true })
+      window.removeEventListener('keydown', fire, { capture: true })
+    }
+  }, [autoPopOutReady, openPip])
   const [busy, setBusy] = useState(false)
   // Checklist items with a save in flight are disabled, so a quick second tap
   // can't be silently swallowed by the write guard.
@@ -396,6 +420,7 @@ export function Main({ email, userId }: { email: string; userId: string }) {
           }}
           onFull={goFull}
           onPopOut={pip.supported && !pip.win ? popOut : undefined}
+          autoPopOutHint={autoPopOutReady}
         />
         {pipPortal}
       </>

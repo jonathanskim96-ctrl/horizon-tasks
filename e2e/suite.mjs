@@ -854,6 +854,7 @@ await scenario('Home-screen shortcuts open the right screen; unknown values are 
 })
 
 await scenario('Mini view: Today list, one-line add, complete (parents ask first), Full app', async ({ page, mock }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'documentPictureInPicture', { value: undefined, configurable: true }))
   mock.seed([
     { id: U(1), title: 'Late thing', due_date: iso(-2) },
     { id: U(2), title: 'Due now', due_date: iso() },
@@ -906,6 +907,7 @@ await scenario('Mini view: Today list, one-line add, complete (parents ask first
 })
 
 await scenario('Mini view: save errors are shown, input kept', async ({ page, mock }) => {
+  await page.addInitScript(() => Object.defineProperty(window, 'documentPictureInPicture', { value: undefined, configurable: true }))
   await page.goto(BASE + '?view=mini')
   await page.getByText('All clear for today.').waitFor()
   mock.faults.failWrite = 1
@@ -951,6 +953,39 @@ await scenario('Pop out: always-on-top panel shares live state with the app', as
   // Closing the panel offers Pop out again.
   await pipPage.close()
   await page.getByRole('button', { name: 'Pop out' }).waitFor()
+})
+
+await scenario('Mini view: the first click pops the panel out (and only pops out)', async ({ page, mock, ctx }) => {
+  await page.addInitScript(fakePip)
+  mock.seed([{ id: U(1), title: 'Stay open', due_date: iso() }])
+  await page.goto(BASE + '?view=mini')
+  await page.getByText('Click anywhere to pop out').waitFor()
+  const [pipPage] = await Promise.all([ctx.waitForEvent('page'), page.getByRole('button', { name: 'Complete “Stay open”' }).click()])
+  await pipPage.locator('.mini-task', { hasText: 'Stay open' }).waitFor()
+  if (mock.calls.apply !== 0) throw new Error('the pop-out click also completed a task')
+  await page.getByText('Click anywhere to pop out').waitFor({ state: 'detached' })
+  // Later clicks act normally, and closing the panel doesn't re-arm it.
+  await pipPage.close()
+  await page.getByRole('button', { name: 'Pop out' }).waitFor()
+  await page.getByRole('button', { name: 'Complete “Stay open”' }).click()
+  await page.getByText('Completed.').waitFor()
+  if (ctx.pages().length !== 1) throw new Error('popped out again')
+  // A key press also pops it out, and still types.
+  await page.goto(BASE + '?view=mini')
+  await page.getByText('Click anywhere to pop out').waitFor()
+  await page.getByRole('textbox', { name: 'New task due today' }).focus()
+  const [p2] = await Promise.all([ctx.waitForEvent('page'), page.keyboard.press('x')])
+  await p2.locator('.mini').waitFor()
+  if ((await page.getByRole('textbox', { name: 'New task due today' }).inputValue()) !== 'x') throw new Error('key press was swallowed')
+})
+
+await scenario('Full app never pops out by itself', async ({ page, ctx }) => {
+  await page.addInitScript(fakePip)
+  await boot(page)
+  await page.getByRole('button', { name: 'Daily' }).click()
+  await page.waitForTimeout(300)
+  if (ctx.pages().length !== 1) throw new Error('full app popped out')
+  if (await page.getByText('Click anywhere to pop out').count()) throw new Error('hint in full app')
 })
 
 await scenario('Pop out is hidden where the browser can’t do it', async ({ page }) => {
