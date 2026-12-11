@@ -38,6 +38,13 @@ code only — task data lives only in Supabase and never goes in the repo.
   Mini view pops the panel out on its first click/key press (browsers require
   a user gesture, so it cannot open on launch); that click only pops out.
 
+- Keep-alive (2026-12-11): free-plan Supabase pauses after ~7 idle days
+  (app shows Cloudflare 526). `.github/workflows/keep-alive.yml` sends a
+  refused signed-out read every 3 days (no data touched; fails/emails if the
+  project is down). Runs only from `main`; GitHub disables schedules after 60
+  days without commits — re-enable under Actions if so. Fix a pause in the
+  Supabase dashboard → Restore project.
+
 ## Key decisions (owner-confirmed)
 - Priority: **removed from the app** (2026-10-06, owner: "not using it").
   No picker in the form or Quick Add, no P-chips, not used for sorting, no
